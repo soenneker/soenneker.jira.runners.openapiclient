@@ -1,5 +1,7 @@
 using System;
+using System.Buffers;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -12,8 +14,23 @@ public static class JiraSpecificationNormalizer
 {
     public static async Task Normalize(string source, string destination, CancellationToken cancellationToken = default)
     {
-        JsonNode document = JsonNode.Parse(await File.ReadAllTextAsync(source, cancellationToken))
-            ?? throw new InvalidOperationException("The Jira specification is empty.");
+        JsonNode document;
+        await using (FileStream input = File.OpenRead(source))
+        {
+            // Keep the BOM detection previously provided by ReadAllTextAsync for UTF-16/32 inputs.
+            int first = input.ReadByte();
+            input.Position = 0;
+            JsonNode? parsed;
+            if (first is 0 or 0xFF or 0xFE)
+            {
+                using var reader = new StreamReader(input);
+                parsed = JsonNode.Parse(await reader.ReadToEndAsync(cancellationToken));
+            }
+            else
+                parsed = await JsonNode.ParseAsync(input, cancellationToken: cancellationToken);
+            document = parsed ?? throw new InvalidOperationException("The Jira specification is empty.");
+        }
+
         JsonObject paths = document["paths"]?.AsObject()
             ?? throw new InvalidOperationException("The Jira specification has no paths.");
 
@@ -21,7 +38,11 @@ public static class JiraSpecificationNormalizer
         Merge(paths, "/rest/api/3/issuesecurityschemes/{schemeId}", "/rest/api/3/issuesecurityschemes/{id}", "schemeId", "id");
         Merge(paths, "/rest/api/3/notificationscheme/{notificationSchemeId}", "/rest/api/3/notificationscheme/{id}", "notificationSchemeId", "id");
 
-        await File.WriteAllTextAsync(destination, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+            document.WriteTo(writer);
+        await File.WriteAllBytesAsync(destination, buffer.WrittenMemory, cancellationToken);
     }
 
     private static void Merge(JsonObject paths, string source, string destination, string oldName, string newName)
@@ -29,14 +50,15 @@ public static class JiraSpecificationNormalizer
         if (paths[source] is not JsonObject sourceItem || paths[destination] is not JsonObject destinationItem)
             return;
 
-        foreach (var member in sourceItem)
+        var members = sourceItem.ToArray();
+        sourceItem.Clear();
+        foreach (var member in members)
         {
             if (destinationItem.ContainsKey(member.Key))
                 throw new InvalidOperationException($"Conflicting Jira path member {member.Key}: {source} and {destination}.");
 
-            JsonNode? copy = member.Value?.DeepClone();
-            RenamePathParameter(copy, oldName, newName);
-            destinationItem.Add(member.Key, copy);
+            RenamePathParameter(member.Value, oldName, newName);
+            destinationItem.Add(member.Key, member.Value);
         }
 
         paths.Remove(source);

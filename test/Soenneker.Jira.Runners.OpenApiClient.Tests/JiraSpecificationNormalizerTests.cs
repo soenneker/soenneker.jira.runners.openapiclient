@@ -36,6 +36,23 @@ public sealed class JiraSpecificationNormalizerTests
     }
 
     [Test]
+    public async Task NormalizesUnicodeSpecificationsInPlace()
+    {
+        string file = Path.GetTempFileName();
+        try
+        {
+            foreach (var encoding in new[] { System.Text.Encoding.Unicode, System.Text.Encoding.BigEndianUnicode, System.Text.Encoding.UTF32 })
+            {
+                await File.WriteAllTextAsync(file, """{"paths":{},"title":"東京"}""", encoding);
+                await JiraSpecificationNormalizer.Normalize(file, file);
+                if (JsonNode.Parse(await File.ReadAllBytesAsync(file))!["title"]!.ToString() != "東京")
+                    throw new Exception("The title was not preserved.");
+            }
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Test]
     public async Task RejectsConflictingOperations()
     {
         string folder = Path.Combine(Path.GetTempPath(), "jira-normalizer-" + Guid.NewGuid().ToString("N"));
