@@ -1,7 +1,6 @@
 using System;
 using System.Buffers;
 using System.IO;
-using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -15,9 +14,13 @@ public static class JiraSpecificationNormalizer
     public static async Task Normalize(string source, string destination, CancellationToken cancellationToken = default)
     {
         JsonNode document;
+        int initialCapacity;
         await using (FileStream input = File.OpenRead(source))
         {
             // Keep the BOM detection previously provided by ReadAllTextAsync for UTF-16/32 inputs.
+            // Leave room for indentation while bounding the initial allocation for large specifications.
+            int size = (int)Math.Min(input.Length, 16 * 1024 * 1024);
+            initialCapacity = Math.Max(256, size + size / 2);
             int first = input.ReadByte();
             input.Position = 0;
             JsonNode? parsed;
@@ -39,7 +42,7 @@ public static class JiraSpecificationNormalizer
         Merge(paths, "/rest/api/3/notificationscheme/{notificationSchemeId}", "/rest/api/3/notificationscheme/{id}", "notificationSchemeId", "id");
 
         cancellationToken.ThrowIfCancellationRequested();
-        var buffer = new ArrayBufferWriter<byte>();
+        var buffer = new ArrayBufferWriter<byte>(initialCapacity);
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
             document.WriteTo(writer);
         await File.WriteAllBytesAsync(destination, buffer.WrittenMemory, cancellationToken);
@@ -50,13 +53,13 @@ public static class JiraSpecificationNormalizer
         if (paths[source] is not JsonObject sourceItem || paths[destination] is not JsonObject destinationItem)
             return;
 
-        var members = sourceItem.ToArray();
-        sourceItem.Clear();
-        foreach (var member in members)
+        for (int i = 0; i < sourceItem.Count; i++)
         {
+            var member = sourceItem.GetAt(i);
             if (destinationItem.ContainsKey(member.Key))
                 throw new InvalidOperationException($"Conflicting Jira path member {member.Key}: {source} and {destination}.");
 
+            sourceItem.SetAt(i, null); // Detach the node without shifting the remaining members.
             RenamePathParameter(member.Value, oldName, newName);
             destinationItem.Add(member.Key, member.Value);
         }

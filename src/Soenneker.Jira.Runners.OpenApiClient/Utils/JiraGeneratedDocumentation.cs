@@ -5,8 +5,11 @@ using System.Threading.Tasks;
 
 namespace Soenneker.Jira.Runners.OpenApiClient.Utils;
 
-internal static class JiraGeneratedDocumentation
+internal static partial class JiraGeneratedDocumentation
 {
+    [GeneratedRegex("cref=\"List<([^\"]+)>\"")]
+    private static partial Regex ListReference();
+
     public static async Task Fix(string sourceDirectory, CancellationToken cancellationToken)
     {
         foreach (string file in Directory.EnumerateFiles(sourceDirectory, "*.cs", SearchOption.AllDirectories))
@@ -16,7 +19,10 @@ internal static class JiraGeneratedDocumentation
                 continue;
 
             string source = await File.ReadAllTextAsync(file, cancellationToken);
-            string updated = Regex.Replace(source, "cref=\"List<([^\"]+)>\"", "cref=\"System.Collections.Generic.List{$1}\"");
+            if (!source.Contains("cref=\"List<", System.StringComparison.Ordinal))
+                continue;
+
+            string updated = ListReference().Replace(source, "cref=\"System.Collections.Generic.List{$1}\"");
             if (updated != source)
                 await File.WriteAllTextAsync(file, updated, cancellationToken);
         }
