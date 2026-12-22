@@ -138,9 +138,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
     {
         string projFilePath = Path.Combine(gitDirectory, "src", Constants.Library, $"{Constants.Library}.csproj");
 
-        await _dotnetUtil.Restore(projFilePath, cancellationToken: cancellationToken);
-
-        bool successful = await _dotnetUtil.Build(projFilePath, true, "Release", false, cancellationToken: cancellationToken);
+        bool successful = await _dotnetUtil.Build(projFilePath, true, "Release", restore: true, cancellationToken: cancellationToken);
 
         if (!successful)
         {
